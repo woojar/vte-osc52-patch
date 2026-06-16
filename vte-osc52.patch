@@ -1,0 +1,80 @@
+diff --git a/src/parser-string.hh b/src/parser-string.hh
+index e84a5ef5..16e90c62 100644
+--- a/src/parser-string.hh
++++ b/src/parser-string.hh
+@@ -35,7 +35,7 @@ typedef struct vte_seq_string_t {
+ 
+ #define VTE_SEQ_STRING_DEFAULT_CAPACITY (1 << 7) /* must be power of two */
+ 
+-#define VTE_SEQ_STRING_MAX_CAPACITY     (1 << 12)
++#define VTE_SEQ_STRING_MAX_CAPACITY     (1 << 21) /* ~2M for OSC 52 large clipboard (1MB content) */
+ 
+ /*
+  * vte_seq_string_init:
+diff --git a/src/vtegtk.cc b/src/vtegtk.cc
+index 0a37ea30..9025d560 100644
+--- a/src/vtegtk.cc
++++ b/src/vtegtk.cc
+@@ -2780,7 +2780,7 @@ vte_terminal_class_init(VteTerminalClass *klass)
+  * RESET_STATEMENT  = KEY | KEY, ".";
+  * ```
+  *
+- * Note that there is a limit on the total length of the `CONTROL_STRING` of 4096
++ * Note that there is a limit on the total length of the `CONTROL_STRING` of 2097152
+  * unicode codepoints between the `INTRODUCER` and the `ST`, excluding both.
+  *
+  * A `SET_STATEMENT` consists of the name of a termprop, followed by an equal
+diff --git a/src/vteseq.cc b/src/vteseq.cc
+index becf775e..457ae89d 100644
+--- a/src/vteseq.cc
++++ b/src/vteseq.cc
+@@ -33,6 +33,7 @@
+ #include "vteinternal.hh"
+ #include "vtepropertiesinternal.hh"
+ #include "vtegtk.hh"
++#include "widget.hh"
+ #include "caps.hh"
+ #include "debug.hh"
+ #include "keymap.h"
+@@ -7763,7 +7764,40 @@ try
+         case VTE_OSC_XTERM_SET_CURSOR_NAME:
+         case VTE_OSC_XTERM_LOGFILE:
+         case VTE_OSC_XTERM_SET_FONT:
+-        case VTE_OSC_XTERM_SET_XSELECTION:
++        case VTE_OSC_XTERM_SET_XSELECTION: {
++                /* OSC 52 - set X selection (clipboard)
++                 * Format: OSC 52 ; <selection> ; <base64-data> ST
++                 * <selection>: 'c' (clipboard), 'p' (primary), 's' (select)
++                 * <base64-data>: base64-encoded text to copy */
++                if (it == cend || !widget())
++                        break;
++
++                auto const sel_str = it.string_view();
++                ++it;
++                if (it == cend)
++                        break;
++
++                auto const b64 = it.string_view_remaining();
++                if (b64.empty())
++                        break;
++
++                gsize decoded_len = 0;
++                auto decoded = reinterpret_cast<char*>(
++                        g_base64_decode(std::string(b64).c_str(), &decoded_len));
++                if (!decoded || decoded_len == 0) {
++                        g_free(decoded);
++                        break;
++                }
++
++                auto const type = (sel_str.find('p') != std::string_view::npos)
++                        ? vte::platform::ClipboardType::PRIMARY
++                        : vte::platform::ClipboardType::CLIPBOARD;
++
++                widget()->clipboard_set_text(type, decoded, decoded_len);
++                g_free(decoded);
++                break;
++        }
++
+         case VTE_OSC_XTERM_SET_COLOR_MODE:
+         case VTE_OSC_XTERM_RESET_COLOR_MOUSE_CURSOR_FG:
+         case VTE_OSC_XTERM_RESET_COLOR_MOUSE_CURSOR_BG:
